@@ -24,7 +24,7 @@ import { engineOfModel } from '../shared/constants.js'
 import { resolveEngine } from '../sessions/engine-instances.js'
 import type { ProviderId } from '../engines/engine-adapter.js'
 import { activeBackoff, clearBackoff, recordFailure, type Backoff } from '../infra/recovery-backoff.js'
-import { conversationSpecialistOf, currentKickoff, kickoffHash, specialistForThread, targetKeyForThread, withThreadLock } from '../sessions/specialists.js'
+import { currentKickoff, kickoffHash, specialistForThread, targetKeyForThread, withThreadLock } from '../sessions/specialists.js'
 import { leftIdleLines, splitIdle, type LeftIdle } from './recover-idle.js'
 import { PolicyRefusal } from '../shared/launch-policy.js'
 import { isPlainWorker } from '../shared/policy-record.js'
@@ -692,7 +692,7 @@ async function postAutoRecoverySummary(
   const failed = results.filter(r => r.method === 'failed') as Array<{ name: string; method: 'failed'; reason: string; displayName?: string; threadUrl?: string }>
 
   const gapStr = gapMs ? ` — ${formatGap(gapMs)} gap` : ''
-  const lines = [`🔮 **Fleet recovered**${gapStr}`]
+  const lines = [results.length ? `🔮 **Fleet recovered**${gapStr}` : `💤 **Boot recovery: nothing revived**${gapStr}`]
   lines.push('')
   for (const r of recovered) {
     const nameStr = r.threadUrl ? `[${r.newName}](${r.threadUrl})` : `\`${r.newName}\``
@@ -751,9 +751,12 @@ export async function autoRecoverAfterBoot(gapMs?: number, only?: ReadonlySet<st
   )
   const state = new Map(candidates.map(info => [info, tmuxSessionState(info.tmuxName)]))
   const deferred = candidates.filter(info => state.get(info) === 'not responding')
-  const { revive: due, leftIdle } = splitIdle(candidates.filter(info => state.get(info) === 'dead'), Date.now() - (gapMs ?? 0), info => !!(specialistForThread(info.threadId) ?? conversationSpecialistOf(info.tmuxName)))
+  const { revive: due, leftIdle } = splitIdle(candidates.filter(info => state.get(info) === 'dead'), Date.now() - (gapMs ?? 0), info => !!specialistForThread(info.threadId), info => threadRegistry.get(info.threadId)?.threadUrl)
+  // Listed once: later boots skip them (a manual `recover` does not check this), and a reply from one clears it.
+  for (const l of leftIdle) l.info.suppressAutoRecover = true
+  if (leftIdle.length) registry.persist()
   try {
-    await revive(due, gapMs, leftIdle.map(info => ({ name: info.tmuxName, idleH: Math.round((Date.now() - (gapMs ?? 0) - info.lastActive) / 3_600_000), threadUrl: threadRegistry.get(info.threadId)?.threadUrl })))
+    await revive(due, gapMs, leftIdle)
   } finally {
     if (deferred.length > 0 && only) {
       process.stderr.write(`daemon: auto-recover: tmux still not responding; ${deferred.length} dead record(s) left dead; \`recover\` or the next boot retries them\n`)

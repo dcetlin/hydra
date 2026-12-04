@@ -171,9 +171,15 @@ test('auto-recover at boot: a session nobody had used for over a day when hydra 
     await autoRecoverAfterBoot()
     expect(t.lines()).toEqual(['daemon: auto-recover: 1 dead session(s) to revive; 1 left dead, idle over a day\n'])
     const summary = sent.find(s => s.includes('Fleet recovered'))!
-    expect(summary).toContain('💤 Left dead, unused for over 24 h when hydra stopped (`recover <name>` brings one back):')
+    expect(summary).toContain('💤 Left dead, no message or hydra call for over 24 h when hydra stopped; later boots leave them too (`recover <name>` brings one back):')
     expect(summary).toContain('• `rg-stale` (idle 25 h)')
     expect(registry.get('rg-stale')?.deadAt).toBeTruthy()
+    // The next boot leaves it without listing it again.
+    sent.length = 0
+    const logged = t.lines().length
+    await autoRecoverAfterBoot(0, new Set(['rg-stale']))
+    expect(t.lines()).toHaveLength(logged)
+    expect(sent).toEqual([])
     // Off for two days: a session used an hour before the daemon stopped is still revived.
     sent.length = 0
     dead('rg-before-outage', 'claude', Date.now() - 49 * H)
@@ -188,7 +194,10 @@ test('auto-recover at boot: when every dead session is idle, nothing is revived 
     dead('rg-only-stale', 'claude', Date.now() - 30 * 3_600_000)
     await autoRecoverAfterBoot()
     expect(t.lines()).toEqual(['daemon: auto-recover: 0 dead session(s) to revive; 1 left dead, idle over a day\n'])
-    expect(sent.find(s => s.includes('Fleet recovered'))).toContain('• `rg-only-stale` (idle 30 h)')
+    const summary = sent.find(s => s.includes('nothing revived'))!
+    expect(summary).toStartWith('💤 **Boot recovery: nothing revived**')
+    expect(summary).not.toContain('Fleet recovered')
+    expect(summary).toContain('• `rg-only-stale` (idle 30 h)')
   } finally { t.done() }
 })
 
