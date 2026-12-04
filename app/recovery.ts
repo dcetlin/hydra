@@ -697,13 +697,15 @@ export function isBootRecoveryCandidate(info: SessionInfo): boolean {
   // deadAt reliably catches hard-reboot survivors: loadPersisted (sessions.ts, in the registry
   // constructor — runs before this) stamps deadAt on EVERY tmux-gone non-guest session at boot,
   // so a session that was alive at crash time (never gracefully stamped) is already deadAt here.
-  return !!info.deadAt
+  return (
+    !!info.deadAt
     && isPlainWorker(info)  // only plain workers — excludes thread_guest and master_orchestrator
     && !info.suppressAutoRecover
     && info.leftIdleAt === undefined
     && !info.ephemeral
     && info.adapter.recoveryPlan(info).generic  // Codex: no — its runtime's start() reconnects it at boot; recoverOne would relaunch it as Claude
     && threadRegistry.has(info.threadId)
+  )
 }
 
 // Opt-in via HYDRA_AUTO_RECOVER=1. Runs once at daemon startup: reads persisted
