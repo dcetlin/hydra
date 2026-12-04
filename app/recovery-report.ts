@@ -4,7 +4,11 @@ import { notifyOperator, operatorIds } from '../sessions/access.js'
 import { gateway } from '../infra/config.js'
 import { leftIdleLines, type LeftIdle } from './recover-idle.js'
 
-export type RecoverResult = { name: string; method: 'resumed' | 'forked' | 'resurrected'; newName: string; threadUrl?: string; displayName?: string } | { name: string; method: 'failed'; reason: string; threadUrl?: string; displayName?: string }
+/** `already-live`: someone filled the thread before recovery reached it (a resume by hand, or a delivery that revived its specialist), so recovery left it. Not a failure. */
+export type RecoverResult = { name: string; threadUrl?: string; displayName?: string } & ({ method: 'resumed' | 'forked' | 'resurrected'; newName: string } | { method: 'already-live'; liveAs: string } | { method: 'failed'; reason: string })
+export const isFailed = (r: RecoverResult): r is Extract<RecoverResult, { method: 'failed' }> => r.method === 'failed'
+export const isLive = (r: RecoverResult): r is Extract<RecoverResult, { method: 'already-live' }> => r.method === 'already-live'
+export const isRevived = (r: RecoverResult): r is Extract<RecoverResult, { newName: string }> => r.method === 'resumed' || r.method === 'forked' || r.method === 'resurrected'
 
 export function formatGap(ms: number): string {
   const hrs = Math.floor(ms / 3_600_000)
@@ -33,8 +37,9 @@ export function sendRecoveryReport(gapMs: number): void {
 
 /** Boot recovery's summary: what it revived, what failed, and what it left dead as idle. It carries the outage, when there was one. */
 export async function postAutoRecoverySummary(results: RecoverResult[], gapMs?: number, leftIdle: LeftIdle[] = []): Promise<void> {
-  const recovered = results.filter(r => r.method !== 'failed') as Array<{ name: string; method: string; newName: string; displayName?: string; threadUrl?: string }>
-  const failed = results.filter(r => r.method === 'failed') as Array<{ name: string; method: 'failed'; reason: string; displayName?: string; threadUrl?: string }>
+  const recovered = results.filter(isRevived)
+  const live = results.filter(isLive)
+  const failed = results.filter(isFailed)
 
   const gapStr = gapMs ? ` — ${formatGap(gapMs)} gap` : ''
   const lines = [results.length ? `🔮 **Fleet recovered**${gapStr}` : `💤 **Boot recovery: nothing revived**${gapStr}`]
@@ -45,6 +50,7 @@ export async function postAutoRecoverySummary(results: RecoverResult[], gapMs?: 
     const emoji = r.method === 'resumed' ? '✅' : '🔁'
     lines.push(`${emoji} ${nameStr}${desc} (${r.method})`)
   }
+  for (const r of live) lines.push(`☑️ ${r.threadUrl ? `[${r.name}](${r.threadUrl})` : `\`${r.name}\``}${r.displayName ? ` — ${r.displayName}` : ''} (already live as \`${r.liveAs}\`: filled before recovery reached it)`)
   for (const r of failed) {
     const nameStr = r.threadUrl ? `[${r.name}](${r.threadUrl})` : `\`${r.name}\``
     const desc = r.displayName ? ` — ${r.displayName}` : ''
