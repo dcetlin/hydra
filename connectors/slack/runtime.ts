@@ -380,10 +380,8 @@ const unbindDeletedThreads = async (): Promise<void> => { for (const t of boundT
  */
 export function stopConversationTable(): void {
   if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = undefined }
-  unsubscribe?.()
-  unsubscribe = undefined
-  stopSlackListener()
-  watcher?.close()
+  unsubscribe?.(); unsubscribe = undefined
+  stopSlackListener(); watcher?.close()
 }
 
 // -- conversations: what the bridge tools and the CLI do ---------------------------

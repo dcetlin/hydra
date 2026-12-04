@@ -412,3 +412,24 @@ test("auto-recover at boot: a per-conversation specialist's sessions about to be
     t.done()
   }
 })
+
+test("auto-recover at boot: a conversation's session left dead as idle takes no place against max_sessions; the one being revived does", async () => {
+  const t = autoRecoverEnv()
+  _setHydraConfigForTesting(hydra(`operator = "op"\n[people.op]\naddresses = ["slack:UOP"]\n[specialists.mx]\nworkdir = "/w"\nkickoff = "k"\nsessions = "per-conversation"\nmax_sessions = 2\n`))
+  let release = () => {}
+  _setRecoveryDeps({ later: fn => { t.armed.push(fn) }, tryResume: (() => new Promise<never>((_r, reject) => { release = () => reject(new Error('released')) })) as any })
+  try {
+    dead('mx_c1-1-000001', 'claude', Date.now() - 30 * 3_600_000)
+    delete dead('mx_c2-1-000001', 'claude').worktree   // so recoverOne reaches the (held) resume
+    t.tmux([])
+    const recovering = autoRecoverAfterBoot()
+    for (let i = 0; i < 100 && !t.lines().some(l => l.includes('to revive')); i++) await Bun.sleep(10)
+    expect(placesFree('mx')).toBe(1)
+    release()
+    await recovering.catch(() => {})
+    expect(sent.find(s => s.includes('Not revived'))).toContain('mx_c1-1-000001')
+  } finally {
+    _setHydraConfigForTesting(undefined)
+    t.done()
+  }
+})
