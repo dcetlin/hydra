@@ -212,3 +212,17 @@ test("auto-recover at boot: a specialist's session comes back however long it wa
     expect(t.lines()).toEqual(['daemon: auto-recover: 1 dead session(s) to revive\n'])
   } finally { rmSync(file, { force: true }); _reloadSpecialists(); t.done() }
 })
+
+test('auto-recover at boot: a list of idle sessions that could not be sent is not marked, so the next boot lists them again', async () => {
+  const t = autoRecoverEnv()
+  try {
+    dead('rg-unsent', 'claude', Date.now() - 30 * 3_600_000)
+    ;(gateway as any).send = async () => { throw new Error('discord down') }
+    await autoRecoverAfterBoot()
+    expect(registry.get('rg-unsent')?.suppressAutoRecover).toBeUndefined()
+    ;(gateway as any).send = async (c: string, text: string) => { sent.push(text); return { id: 'x', channelId: c } }
+    await autoRecoverAfterBoot(0, new Set(['rg-unsent']))
+    expect(sent.find(s => s.includes('nothing revived'))).toContain('• `rg-unsent` (idle 30 h)')
+    expect(registry.get('rg-unsent')?.suppressAutoRecover).toBe(true)
+  } finally { t.done() }
+})

@@ -76,7 +76,7 @@ export type SessionInfo = {
   idleTtlMs?: number       // see SpawnOpts
   idleDeadline?: number    // epoch ms; idle-limit nudge fires here, reap at +grace (persisted so restarts re-arm with what was left)
   forceWorktreeCleanup?: boolean  // see SpawnOpts
-  suppressAutoRecover?: boolean // skip the automatic boot recovery batch (e.g. a dead record whose worktree is gone); a manual `recover` asks again
+  suppressAutoRecover?: boolean // skip the automatic boot recovery batch (a dead record whose worktree is gone, or one left dead as idle and listed); a manual `recover` asks again
   budgetDeadline?: number  // epoch ms; phase-budget nudge fires here, reap at +grace (persisted so restarts re-arm)
   spawnAnnounceId?: string // message ID of the spawn announce line — edited on death to show completion
   spawnLogPath?: string    // black-box recorder: tmux pane output captured via `pipe-pane`, read on crash

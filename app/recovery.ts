@@ -711,7 +711,11 @@ async function postAutoRecoverySummary(
   }
   lines.push(...leftIdleLines(leftIdle))
 
-  await notifyOperator(lines.join('\n'))
+  // Listed once, and only once the operator has the list: later boots skip them (manual `recover` ignores the mark); unsent, the next boot lists them.
+  if (await notifyOperator(lines.join('\n')) && leftIdle.length) {
+    for (const l of leftIdle) l.info.suppressAutoRecover = true
+    registry.persist()
+  }
 }
 
 // Opt-in via HYDRA_AUTO_RECOVER=1. Runs once at daemon startup: reads persisted
@@ -752,9 +756,6 @@ export async function autoRecoverAfterBoot(gapMs?: number, only?: ReadonlySet<st
   const state = new Map(candidates.map(info => [info, tmuxSessionState(info.tmuxName)]))
   const deferred = candidates.filter(info => state.get(info) === 'not responding')
   const { revive: due, leftIdle } = splitIdle(candidates.filter(info => state.get(info) === 'dead'), Date.now() - (gapMs ?? 0), info => !!specialistForThread(info.threadId), info => threadRegistry.get(info.threadId)?.threadUrl)
-  // Listed once: later boots skip them (a manual `recover` does not check this), and a reply from one clears it.
-  for (const l of leftIdle) l.info.suppressAutoRecover = true
-  if (leftIdle.length) registry.persist()
   try {
     await revive(due, gapMs, leftIdle)
   } finally {

@@ -18,7 +18,7 @@ export function splitIdle(candidates: SessionInfo[], stoppedAt: number, isSpecia
   const idleMs = (info: SessionInfo) => isSpecialist(info) ? 0 : stoppedAt - info.lastActive
   return {
     revive: candidates.filter(i => idleMs(i) <= RECOVER_IDLE_MAX_MS),
-    leftIdle: candidates.filter(i => idleMs(i) > RECOVER_IDLE_MAX_MS).map(info => ({ info, idleH: Math.round(idleMs(info) / 3_600_000), threadUrl: threadUrl(info) })),
+    leftIdle: candidates.filter(i => idleMs(i) > RECOVER_IDLE_MAX_MS).map(info => ({ info, idleH: Math.floor(idleMs(info) / 3_600_000), threadUrl: threadUrl(info) })),
   }
 }
 
