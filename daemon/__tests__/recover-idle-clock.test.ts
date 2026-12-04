@@ -7,6 +7,7 @@ import { join } from 'path'
 import { gateway } from '../../infra/config.js'
 import { doSpawnSession } from '../../app/session-lifecycle.js'
 import { carryOver } from '../../app/lifecycle/channel.js'
+import { handoffSpawnOpts } from '../../app/lifecycle/handoff.js'
 import { splitIdle } from '../../app/recover-idle.js'
 import { markYourTurn } from '../../infra/home-status.js'
 import { noteMessageIn } from '../../infra/last-message.js'
@@ -22,7 +23,7 @@ const THREAD = 'thread-clock'
 const fakeClaude = {
   provider: 'claude', channel: 'bridge',
   launch: async () => ({ provider: 'claude', model: 'claude-x', identity: { claudeSessionId: 'c1' } }),
-  stop: async () => ({ status: 'stopped' }), isAlive: () => false, surface: () => null,
+  stop: async () => ({ status: 'stopped' }), isAlive: () => false, surface: () => null, recoveryPlan: () => ({ generic: true }),
 }
 const orig: Record<string, any> = {}
 let fake: FakeTmux
@@ -103,7 +104,7 @@ test('a fresh start, and a handoff, count as a message: their replies count from
 
   for (const s of [...registry.values()]) registry.delete(s.sessionId)
   const dead = seedDead(30 * H)
-  const r = await doSpawnSession('t', undefined, undefined, { existingThreadId: THREAD, handedOffFrom: 'clock-dead', carryOver: { ...carryOver(dead), lastMessageAt: undefined } })
+  const r = await doSpawnSession('t', undefined, undefined, { existingThreadId: THREAD, handedOffFrom: 'clock-dead', carryOver: handoffSpawnOpts(dead, '/tmp/letter.md').carryOver })
   const successor = registry.get(r.sessionId)!
   expect(successor.lastMessageAt).toBe(successor.createdAt)
 })
