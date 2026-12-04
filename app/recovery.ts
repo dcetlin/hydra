@@ -24,7 +24,8 @@ import { engineOfModel } from '../shared/constants.js'
 import { resolveEngine } from '../sessions/engine-instances.js'
 import type { ProviderId } from '../engines/engine-adapter.js'
 import { activeBackoff, clearBackoff, recordFailure, type Backoff } from '../infra/recovery-backoff.js'
-import { currentKickoff, kickoffHash, specialistForThread, targetKeyForThread, withThreadLock } from '../sessions/specialists.js'
+import { conversationSpecialistOf, currentKickoff, kickoffHash, specialistForThread, targetKeyForThread, withThreadLock } from '../sessions/specialists.js'
+import { leftIdleLines, splitIdle, type LeftIdle } from './recover-idle.js'
 import { PolicyRefusal } from '../shared/launch-policy.js'
 import { isPlainWorker } from '../shared/policy-record.js'
 import type { InboundMessage } from '../gateways/gateway.js'
@@ -685,6 +686,7 @@ function formatGap(ms: number): string {
 async function postAutoRecoverySummary(
   results: Awaited<ReturnType<typeof recoverOne>>[],
   gapMs?: number,
+  leftIdle: LeftIdle[] = [],
 ): Promise<void> {
   const recovered = results.filter(r => r.method !== 'failed') as Array<{ name: string; method: string; newName: string; displayName?: string; threadUrl?: string }>
   const failed = results.filter(r => r.method === 'failed') as Array<{ name: string; method: 'failed'; reason: string; displayName?: string; threadUrl?: string }>
@@ -707,6 +709,7 @@ async function postAutoRecoverySummary(
     lines.push('')
     lines.push('_Recovered sessions re-reading thread context._')
   }
+  lines.push(...leftIdleLines(leftIdle))
 
   await notifyOperator(lines.join('\n'))
 }
@@ -748,8 +751,9 @@ export async function autoRecoverAfterBoot(gapMs?: number, only?: ReadonlySet<st
   )
   const state = new Map(candidates.map(info => [info, tmuxSessionState(info.tmuxName)]))
   const deferred = candidates.filter(info => state.get(info) === 'not responding')
+  const { revive: due, leftIdle } = splitIdle(candidates.filter(info => state.get(info) === 'dead'), Date.now() - (gapMs ?? 0), info => !!(specialistForThread(info.threadId) ?? conversationSpecialistOf(info.tmuxName)))
   try {
-    await revive(candidates.filter(info => state.get(info) === 'dead'), gapMs)
+    await revive(due, gapMs, leftIdle.map(info => ({ name: info.tmuxName, idleH: Math.round((Date.now() - (gapMs ?? 0) - info.lastActive) / 3_600_000), threadUrl: threadRegistry.get(info.threadId)?.threadUrl })))
   } finally {
     if (deferred.length > 0 && only) {
       process.stderr.write(`daemon: auto-recover: tmux still not responding; ${deferred.length} dead record(s) left dead; \`recover\` or the next boot retries them\n`)
@@ -763,8 +767,8 @@ export async function autoRecoverAfterBoot(gapMs?: number, only?: ReadonlySet<st
   }
 }
 
-async function revive(deadInfos: SessionInfo[], gapMs: number | undefined): Promise<void> {
-  if (deadInfos.length === 0) return
+async function revive(deadInfos: SessionInfo[], gapMs: number | undefined, leftIdle: LeftIdle[] = []): Promise<void> {
+  if (deadInfos.length === 0 && leftIdle.length === 0) return
 
   const gapLabel = gapMs ? ` (${formatGap(gapMs)} gap)` : ''
   const promptPrefix = `You were recovered automatically after a system restart${gapLabel}. ${RECOVERY_REVERIFY_GUARD}`
@@ -772,7 +776,7 @@ async function revive(deadInfos: SessionInfo[], gapMs: number | undefined): Prom
   recoveryInProgress = true
   const results: Awaited<ReturnType<typeof recoverOne>>[] = []
   try {
-    process.stderr.write(`daemon: auto-recover: ${deadInfos.length} dead session(s) to revive\n`)
+    process.stderr.write(`daemon: auto-recover: ${deadInfos.length} dead session(s) to revive${leftIdle.length ? `; ${leftIdle.length} left dead, idle over a day` : ''}\n`)
 
     for (let i = 0; i < deadInfos.length; i += MAX_CONCURRENT) {
       const wave = deadInfos.slice(i, i + MAX_CONCURRENT)
@@ -785,7 +789,7 @@ async function revive(deadInfos: SessionInfo[], gapMs: number | undefined): Prom
         else results.push({ name: '(unknown)', method: 'failed', reason: String(s.reason) })
       }
     }
-    await postAutoRecoverySummary(results, gapMs)
+    await postAutoRecoverySummary(results, gapMs, leftIdle)
   } finally {
     recoveryInProgress = false
   }

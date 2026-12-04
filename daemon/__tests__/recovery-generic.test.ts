@@ -7,6 +7,10 @@ import { registry, threadRegistry, type SessionInfo } from '../../sessions/regis
 import { engines } from '../../sessions/engine-instances.js'
 import { handleRecoverIntercept, autoRecoverAfterBoot, _setRecoveryDeps, _resetRecoveryDeps } from '../../app/recovery.js'
 import { _setTmuxForTesting, TMUX_HOLD_MS } from '../../infra/tmux.js'
+import { STATE_DIR } from '../../infra/config.js'
+import { _reloadSpecialists } from '../../sessions/specialists.js'
+import { rmSync, writeFileSync } from 'fs'
+import { join } from 'path'
 import { withFakeTmux, type FakeTmux } from './fake-tmux.js'
 
 let fake: FakeTmux
@@ -15,9 +19,10 @@ const ids: string[] = []
 const sent: string[] = []
 const orig = { send: gateway.send, react: gateway.react }
 
-function dead(sessionId: string, engine: 'claude' | 'codex'): void {
+/** A dead record; `lastActive` defaults to just now, as a session in use when the daemon stopped. */
+function dead(sessionId: string, engine: 'claude' | 'codex', lastActive = Date.now()): void {
   const info = {
-    sessionId, topic: 't', threadId: `th-${sessionId}`, createdAt: 1, lastActive: 1, tmuxName: sessionId,
+    sessionId, topic: 't', threadId: `th-${sessionId}`, createdAt: 1, lastActive, tmuxName: sessionId,
     listening: false, sessionType: 'thread_owner', engine, adapter: engines[engine], deadAt: 1,
     // A worktree that can't be reattached ends recoverOne before any spawn.
     worktree: { repo: '/nonexistent/rg-repo', path: `/nonexistent/rg-wt-${sessionId}`, branch: 'wt/none' },
@@ -155,4 +160,46 @@ test('an extra pass that finds a recovery in progress says so, and where its rec
     release()
     await first.catch(() => {})
   } finally { t.done() }
+})
+
+test('auto-recover at boot: a session nobody had used for over a day when hydra stopped is left dead and listed, not revived; the outage itself does not count', async () => {
+  const t = autoRecoverEnv()
+  try {
+    const H = 3_600_000
+    dead('rg-recent', 'claude')
+    dead('rg-stale', 'claude', Date.now() - 25 * H)
+    await autoRecoverAfterBoot()
+    expect(t.lines()).toEqual(['daemon: auto-recover: 1 dead session(s) to revive; 1 left dead, idle over a day\n'])
+    const summary = sent.find(s => s.includes('Fleet recovered'))!
+    expect(summary).toContain('💤 Left dead, unused for over 24 h when hydra stopped (`recover <name>` brings one back):')
+    expect(summary).toContain('• `rg-stale` (idle 25 h)')
+    expect(registry.get('rg-stale')?.deadAt).toBeTruthy()
+    // Off for two days: a session used an hour before the daemon stopped is still revived.
+    sent.length = 0
+    dead('rg-before-outage', 'claude', Date.now() - 49 * H)
+    await autoRecoverAfterBoot(48 * H, new Set(['rg-before-outage']))
+    expect(t.lines().at(-1)).toBe('daemon: auto-recover: 1 dead session(s) to revive\n')
+  } finally { t.done() }
+})
+
+test('auto-recover at boot: when every dead session is idle, nothing is revived and the summary still lists them', async () => {
+  const t = autoRecoverEnv()
+  try {
+    dead('rg-only-stale', 'claude', Date.now() - 30 * 3_600_000)
+    await autoRecoverAfterBoot()
+    expect(t.lines()).toEqual(['daemon: auto-recover: 0 dead session(s) to revive; 1 left dead, idle over a day\n'])
+    expect(sent.find(s => s.includes('Fleet recovered'))).toContain('• `rg-only-stale` (idle 30 h)')
+  } finally { t.done() }
+})
+
+test("auto-recover at boot: a specialist's session comes back however long it was idle", async () => {
+  const t = autoRecoverEnv()
+  const file = join(STATE_DIR, 'specialists.json')
+  try {
+    dead('rg-sp', 'claude', Date.now() - 72 * 3_600_000)
+    writeFileSync(file, JSON.stringify({ recon: { threadId: 'th-rg-sp' } }))
+    _reloadSpecialists()
+    await autoRecoverAfterBoot()
+    expect(t.lines()).toEqual(['daemon: auto-recover: 1 dead session(s) to revive\n'])
+  } finally { rmSync(file, { force: true }); _reloadSpecialists(); t.done() }
 })
