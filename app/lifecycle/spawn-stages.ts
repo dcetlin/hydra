@@ -31,6 +31,7 @@ import { buildForkPrompt, buildHandoffPrompt, buildResurrectPrompt, buildSpawnPr
 import { hydraPrompt } from '../../shared/prompts/request.js'
 import { emojiOf, emojiOfName, refreshSessionVisual } from '../../sessions/anchor-state.js'
 import { createWorktree } from '../../infra/worktree-manager.js'
+import { lastMessageAt } from '../../infra/last-message.js'
 import { buildWorktreePromptAppend, carryOver, claudeLaunchCwd, handoffArrival, nextResumeCount, preApproveClaudeTrust, resolveForkSpawnCwd, resolveSpawnChannel } from './channel.js'
 import { killSession, restoreIfNotStarted } from './kill.js'
 
@@ -111,6 +112,7 @@ export type SpawnCarry = {
   artifacts?: string[]
   contextLinks?: string[]
   description?: string
+  lastMessageAt?: number
   predecessor?: Predecessor
   launchCwd?: string
   disallowedTools?: string[]
@@ -299,6 +301,8 @@ export async function resolveOrCreateThread(
         carry.artifacts ??= existing.artifacts
         carry.contextLinks ??= existing.contextLinks
         carry.description ??= existing.description
+        // The conversation clock (infra/last-message.ts): a resume, fork or respawn keeps the dead record's; a handoff starts it again.
+        if (!opts?.handedOffFrom) carry.lastMessageAt ??= lastMessageAt(existing)
         carry.actingRecords.push(existing)
         carry.replacedName ??= existing.tmuxName
         // A resume continues the dead session itself. Other tiers (fork, respawn) name it

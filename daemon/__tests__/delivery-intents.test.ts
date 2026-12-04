@@ -134,6 +134,7 @@ describe('T0.2 Codex', () => {
     const calls: string[] = []
     const id = sid(); codex(id, calls, { createdAt: Date.now() })
     expect((await prUpdate(id)).ok).toBe(true)
+    expect(registry.get(id)!.lastMessageAt).toBeNumber()   // a landed delivery moves the conversation clock boot recovery reads
     expect(calls).toEqual([])
     transport.sendOrQueue(id, { type: 'notification', content: 'real', allowPiggyback: true })
     expect(calls).toEqual(['steer:CI failed on PR #7\n\n---\n\nreal'])
@@ -146,6 +147,7 @@ describe('T0.2 Codex', () => {
     const calls: string[] = []
     const id = sid(); codex(id, calls, { deadAt: 1 })
     expect((await prUpdate(id)).ok).toBe(false)
+    expect(registry.get(id)!.lastMessageAt).toBeUndefined()
     transport.sendOrQueue(id, { type: 'notification', content: 'real', allowPiggyback: true })
     await tick()
     expect(calls).toEqual([])

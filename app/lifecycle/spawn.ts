@@ -44,6 +44,8 @@ export async function doSpawnSession(topic: string, chatId?: string, messageId?:
     artifacts: opts?.carryOver?.artifacts,
     contextLinks: opts?.carryOver?.contextLinks,
     description: opts?.carryOver?.description,
+    // The conversation clock a revive keeps (infra/last-message.ts); absent, this start is the first message.
+    lastMessageAt: opts?.carryOver?.lastMessageAt,
     // A handoff names it; a recovered successor keeps the one its dead record had.
     predecessor: opts?.predecessor ?? opts?.carryOver?.predecessor,
     // Launch options a resumed or recovered session must keep: where it starts, what it may not edit.
@@ -185,7 +187,7 @@ export async function doSpawnSession(topic: string, chatId?: string, messageId?:
     if (restrictedPolicy || writeConfinedPolicy) startVerifying(sessionId)   // the record below is refused every message until its start passes (restricted.ts `unverified`)
     registry.set(sessionId, {
       sessionId, topic, threadId: thread.threadId, anchorMessageId: thread.anchorMessageId, anchorChannelId: thread.anchorChannelId,
-      createdAt: now, lastActive: now,
+      createdAt: now, lastActive: now, lastMessageAt: carry.lastMessageAt ?? now,
       tmuxName, listening: resolveListenState(thread.threadId, thread.chatId), originType, originFrom, sessionMetadata,
       sessionType: spawnType,
       ...(policy && { policy }),

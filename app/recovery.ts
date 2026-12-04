@@ -25,7 +25,9 @@ import { resolveEngine } from '../sessions/engine-instances.js'
 import type { ProviderId } from '../engines/engine-adapter.js'
 import { activeBackoff, clearBackoff, recordFailure, type Backoff } from '../infra/recovery-backoff.js'
 import { currentKickoff, kickoffHash, specialistForThread, targetKeyForThread, withThreadLock } from '../sessions/specialists.js'
-import { leftIdleLines, splitIdle, type LeftIdle } from './recover-idle.js'
+import { idleLine, splitIdle, type LeftIdle } from './recover-idle.js'
+import { formatGap, postAutoRecoverySummary, type RecoverResult } from './recovery-report.js'
+import { connectorDeliversTo } from '../sessions/connector-threads.js'
 import { PolicyRefusal } from '../shared/launch-policy.js'
 import { isPlainWorker } from '../shared/policy-record.js'
 import type { InboundMessage } from '../gateways/gateway.js'
@@ -438,7 +440,6 @@ function toRecoverInput(info: SessionInfo, promptPrefix?: string) {
   }
 }
 
-type RecoverResult = { name: string; method: 'resumed' | 'forked' | 'resurrected'; newName: string; threadUrl?: string; displayName?: string } | { name: string; method: 'failed'; reason: string; threadUrl?: string; displayName?: string }
 
 async function recoverOne(dead: { sessionId?: string; thread: ThreadMetadata; claudeSessionId?: string; lastTmuxName: string; model?: string; promptPrefix?: string; description?: string }): Promise<RecoverResult> {
   const { thread, lastTmuxName, model } = dead
@@ -484,13 +485,21 @@ export async function handleRecoverIntercept(msg: InboundMessage, targetName?: s
     return
   }
 
-  const deadSessions = findDeadSessions()
+  // Those boot recovery left dead as idle come back only by name or with `recover idle`. A bare `recover` (or `recover all`)
+  // names them instead, so the list can be found after the boot summary has scrolled away.
+  const dead = findDeadSessions()
+  const leftIdle = dead.filter(d => d.leftIdleAt !== undefined)
+  const idleOnly = targetName === 'idle'
+  const single = !!targetName && targetName !== 'all' && !idleOnly
+  const deadSessions = single ? dead : idleOnly ? leftIdle : dead.filter(d => d.leftIdleAt === undefined)
+  const idleNote = !single && !idleOnly && leftIdle.length > 0
+    ? ['', `💤 Not included, left dead at boot as idle. \`recover idle\` brings them back, \`recover <name>\` one:`, ...leftIdle.map(d => idleLine({ name: d.tmuxName, threadUrl: threadRegistry.get(d.threadId)?.threadUrl }))].join('\n')
+    : ''
   if (deadSessions.length === 0) {
-    await safeSend(msg.channelId, 'No dead sessions found.', { replyTo: msg.id })
+    await safeSend(msg.channelId, `${idleOnly ? 'No sessions left dead as idle.' : 'No dead sessions found.'}${idleNote && `\n${idleNote}`}`, { replyTo: msg.id })
     return
   }
 
-  const single = !!targetName && targetName !== 'all'
   let candidates = deadSessions
   if (single) {
     candidates = candidates.filter(d => d.tmuxName === targetName)
@@ -557,6 +566,7 @@ export async function handleRecoverIntercept(msg: InboundMessage, targetName?: s
   if (resurrected.length > 0) lines.push(`• ${resurrected.length} resurrected (thread re-read): ${resurrected.map(fmtName).join(', ')}`)
   if (failed.length > 0) lines.push(`• ${failed.length} failed: ${failed.map(r => `${fmtName(r)} (${r.reason})`).join(', ')}`)
   if (skipped.length > 0) lines.push(`• ${skipped.length} skipped (duplicate work): ${skipped.map(s => `\`${s.info.tmuxName}\` — ${s.reason}`).join(', ')}`)
+  if (idleNote) lines.push(idleNote)
 
   await safeSend(msg.channelId, lines.join('\n'), { replyTo: msg.id })
 }
@@ -677,45 +687,23 @@ export async function dedupForRecovery(candidates: SessionInfo[]): Promise<{
   return { unique, skipped }
 }
 
-function formatGap(ms: number): string {
-  const hrs = Math.floor(ms / 3_600_000)
-  const mins = Math.floor((ms % 3_600_000) / 60_000)
-  return hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`
-}
-
-async function postAutoRecoverySummary(
-  results: Awaited<ReturnType<typeof recoverOne>>[],
-  gapMs?: number,
-  leftIdle: LeftIdle[] = [],
-): Promise<void> {
-  const recovered = results.filter(r => r.method !== 'failed') as Array<{ name: string; method: string; newName: string; displayName?: string; threadUrl?: string }>
-  const failed = results.filter(r => r.method === 'failed') as Array<{ name: string; method: 'failed'; reason: string; displayName?: string; threadUrl?: string }>
-
-  const gapStr = gapMs ? ` — ${formatGap(gapMs)} gap` : ''
-  const lines = [results.length ? `🔮 **Fleet recovered**${gapStr}` : `💤 **Boot recovery: nothing revived**${gapStr}`]
-  lines.push('')
-  for (const r of recovered) {
-    const nameStr = r.threadUrl ? `[${r.newName}](${r.threadUrl})` : `\`${r.newName}\``
-    const desc = r.displayName ? ` — ${r.displayName}` : ''
-    const emoji = r.method === 'resumed' ? '✅' : '🔁'
-    lines.push(`${emoji} ${nameStr}${desc} (${r.method})`)
-  }
-  for (const r of failed) {
-    const nameStr = r.threadUrl ? `[${r.name}](${r.threadUrl})` : `\`${r.name}\``
-    const desc = r.displayName ? ` — ${r.displayName}` : ''
-    lines.push(`❌ ${nameStr}${desc} (${r.reason})`)
-  }
-  if (recovered.length > 0) {
-    lines.push('')
-    lines.push('_Recovered sessions re-reading thread context._')
-  }
-  lines.push(...leftIdleLines(leftIdle))
-
-  // Listed once, and only once the operator has the list: later boots skip them (manual `recover` ignores the mark); unsent, the next boot lists them.
-  if (await notifyOperator(lines.join('\n')) && leftIdle.length) {
-    for (const l of leftIdle) l.info.suppressAutoRecover = true
-    registry.persist()
-  }
+/**
+ * A dead record boot recovery considers: a plain worker (not main, a guest or a restricted specialist) that nothing has set aside
+ * (`suppressAutoRecover`: its worktree is gone or its kill kept the record; `leftIdleAt`: already listed as idle), on an engine the
+ * recover cascade relaunches (Claude: Codex reconnects through its own runtime; agy and omp are not revived at boot).
+ * The daemon asks it too, to know whether the boot summary will carry the outage.
+ */
+export function isBootRecoveryCandidate(info: SessionInfo): boolean {
+  // deadAt reliably catches hard-reboot survivors: loadPersisted (sessions.ts, in the registry
+  // constructor — runs before this) stamps deadAt on EVERY tmux-gone non-guest session at boot,
+  // so a session that was alive at crash time (never gracefully stamped) is already deadAt here.
+  return !!info.deadAt
+    && isPlainWorker(info)  // only plain workers — excludes thread_guest and master_orchestrator
+    && !info.suppressAutoRecover
+    && info.leftIdleAt === undefined
+    && !info.ephemeral
+    && info.adapter.recoveryPlan(info).generic  // Codex: no — its runtime's start() reconnects it at boot; recoverOne would relaunch it as Claude
+    && threadRegistry.has(info.threadId)
 }
 
 // Opt-in via HYDRA_AUTO_RECOVER=1. Runs once at daemon startup: reads persisted
@@ -723,7 +711,10 @@ async function postAutoRecoverySummary(
 // the resume→fork→respawn cascade. Idempotent — a session whose tmux is already
 // live is skipped. A record tmux doesn't answer for waits for one more pass, after the hold, over
 // just those records (`only`), read again from the registry so a kill in between still counts.
-export async function autoRecoverAfterBoot(gapMs?: number, only?: ReadonlySet<string>): Promise<void> {
+// `boot`: the outage the daemon measured at startup (`gapMs`, set only past its threshold) and when the daemon last ran (`stoppedAt`,
+// its last heartbeat), to which idle time is counted.
+export async function autoRecoverAfterBoot(boot: { gapMs?: number; stoppedAt?: number } = {}, only?: ReadonlySet<string>): Promise<void> {
+  const { gapMs } = boot
   if ((process.env.HYDRA_AUTO_RECOVER || '') !== '1') return
   if (recoveryInProgress) {
     if (only) process.stderr.write('daemon: auto-recover: deferred pass skipped, a recovery is in progress; its records wait for `recover` or the next boot\n')
@@ -741,21 +732,15 @@ export async function autoRecoverAfterBoot(gapMs?: number, only?: ReadonlySet<st
     return
   }
 
-  const candidates = [...registry.values()].filter(info =>
-    // deadAt reliably catches hard-reboot survivors: loadPersisted (sessions.ts, in the registry
-    // constructor — runs before this) stamps deadAt on EVERY tmux-gone non-guest session at boot,
-    // so a session that was alive at crash time (never gracefully stamped) is already deadAt here.
-    !!info.deadAt
-    && isPlainWorker(info)  // only plain workers — excludes thread_guest and master_orchestrator
-    && !info.suppressAutoRecover
-    && !info.ephemeral
-    && info.adapter.recoveryPlan(info).generic  // Codex: no — its runtime's start() reconnects it at boot; recoverOne would relaunch it as Claude
-    && threadRegistry.has(info.threadId)
-    && (!only || only.has(info.sessionId)),
-  )
+  const candidates = [...registry.values()].filter(info => isBootRecoveryCandidate(info) && (!only || only.has(info.sessionId)))
   const state = new Map(candidates.map(info => [info, tmuxSessionState(info.tmuxName)]))
   const deferred = candidates.filter(info => state.get(info) === 'not responding')
-  const { revive: due, leftIdle } = splitIdle(candidates.filter(info => state.get(info) === 'dead'), Date.now() - (gapMs ?? 0), info => !!specialistForThread(info.threadId), info => threadRegistry.get(info.threadId)?.threadUrl)
+  const { revive: due, leftIdle } = splitIdle(
+    candidates.filter(info => state.get(info) === 'dead'),
+    boot.stoppedAt ?? Date.now() - (gapMs ?? 0),
+    info => !!specialistForThread(info.threadId) || connectorDeliversTo(info.threadId),
+    info => threadRegistry.get(info.threadId)?.threadUrl,
+  )
   try {
     await revive(due, gapMs, leftIdle)
   } finally {
@@ -764,7 +749,7 @@ export async function autoRecoverAfterBoot(gapMs?: number, only?: ReadonlySet<st
     } else if (deferred.length > 0) {
       process.stderr.write(`daemon: auto-recover: tmux not responding; ${deferred.length} dead record(s) deferred to one more pass in ${TMUX_HOLD_MS / 1000}s\n`)
       const ids = new Set(deferred.map(info => info.sessionId))
-      recoveryDeps.later(() => autoRecoverAfterBoot(gapMs, ids).catch(err => {
+      recoveryDeps.later(() => autoRecoverAfterBoot(boot, ids).catch(err => {
         process.stderr.write(`daemon: auto-recovery failed: ${err instanceof Error ? err.message : err}\n`)
       }), TMUX_HOLD_MS)
     }

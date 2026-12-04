@@ -7,6 +7,7 @@ import { noteMainChannel } from '../../../sessions/main.js'
 import { registry } from '../../../sessions/registry.js'
 import { setSpecialistThread, _reloadSpecialists } from '../../../sessions/specialists.js'
 import { _setHydraConfigForTesting } from '../../../infra/hydra-config.js'
+import { connectorDeliversTo } from '../../../sessions/connector-threads.js'
 import {
   getConversationTable, TOOL_BIND_MAX, bindConversation, unbindConversation, formatConversations, conversationRows, type ConversationRow, formatConversationsFor, operatorBind, slackConversationHealth, slackRuntimeDeps, placeFileFor, parseConversation, replyInConversation, targetFor, startConversationTable, stopConversationTable,
 } from '../runtime.js'
@@ -141,9 +142,12 @@ describe('any session listens to a Slack thread: bound to its own thread', () =>
     expect(getConversationTable().get('C9', '1793732224.093059')).toMatchObject({ specialist: MINE, mentionedBy: 'tool' })
     expect(formatConversationsFor({ threadId: MINE }).join()).toContain('slack:C9:1793732224.093059')
     expect(formatConversationsFor({ threadId: OTHER })).toEqual([])
+    // Boot recovery revives a session whose thread a conversation is bound to, however long it was quiet, so the binding is kept.
+    expect([connectorDeliversTo(MINE), connectorDeliversTo(OTHER)]).toEqual([true, false])
     expect(() => unbindConversation({ threadId: OTHER }, 'slack:C9:1793732224.093059')).toThrow(`is bound to ${MINE}, not ${OTHER}`)
     await expect(bindConversation({ threadId: OTHER }, 'slack:C9:1793732224.093059')).rejects.toThrow(`is bound to ${MINE}; only the operator moves it`)
     expect(unbindConversation({ threadId: MINE }, 'slack:C9:1793732224.093059')).toBe('slack:C9:1793732224.093059 is unbound')
+    expect(connectorDeliversTo(MINE)).toBe(false)
   })
 
   test('a session hosted in a Slack thread binds a thread to itself as a thread, not a specialist', async () => {

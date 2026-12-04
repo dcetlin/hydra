@@ -10,6 +10,7 @@ import { DELIVER_MAX_MESSAGE_BYTES } from '../../shared/constants.js'
 import type { DeliverOpts, DeliverOutcome } from '../../app/targets.js'
 import { timed } from '../../shared/loop-watch.js'
 import { spelledBare, spelledTo } from '../../shared/target-kind.js'
+import { registerConnectorThreads } from '../../sessions/connector-threads.js'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -190,6 +191,8 @@ export function formatGreenNotice(entry: WatchEntry, check: { headSha: string; t
 // ---------------------------------------------------------------------------
 
 const watches = new Map<string, WatchEntry>()
+// A session thread with a PR watched for it: boot recovery revives its session however long it was quiet.
+registerConnectorThreads(threadId => [...watches.values()].some(e => e.to === threadId))
 const toldUnreadable = new WeakSet<WatchEntry>()
 const PERSIST_FILE = join(STATE_DIR, 'pr-watches.json')
 const POLL_INTERVAL_MS = 3 * 60 * 1000
@@ -948,10 +951,7 @@ export function startPrWatcher(wired: PrWatchPorts): void {
 }
 
 export function stopPrWatcher(): void {
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = undefined
-  }
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined }
 }
 
 export const _setPortsForTesting = (wired: PrWatchPorts): void => { ports = wired }

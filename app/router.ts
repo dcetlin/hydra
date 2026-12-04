@@ -43,6 +43,7 @@ import type { ProviderId, TmuxKeyAction } from '../engines/engine-adapter.js'
 import { RESPAWN_RE } from '../infra/recovery-selection.js'
 import { listTemplates, getTemplate } from './templates.js'
 import { markUserMessaged } from '../infra/home-status.js'
+import { noteMessageIn } from '../infra/last-message.js'
 import { specialistForThread } from '../sessions/specialists.js'
 import { holdForSpecialist, holdingFor, setHeldDelivery } from './specialist-thread.js'
 
@@ -154,9 +155,7 @@ async function deliverToSession(msg: InboundMessage, targetSessionId: string, be
   // Nothing here may yield before enqueueUserMessage: its ingress slot is reserved synchronously.
   void gateway.typing(msg.channelId).catch(() => {})
   const ack = ackReactionOf()
-  if (ack) {
-    void gateway.react(msg.channelId, msg.id, ack).catch(() => {})
-  }
+  if (ack) void gateway.react(msg.channelId, msg.id, ack).catch(() => {})
 
   const sessionInfo = registry.get(targetSessionId)
   if (sessionInfo) {
@@ -186,6 +185,8 @@ async function deliverToSession(msg: InboundMessage, targetSessionId: string, be
  * slot so the stripped message is admitted only after the interrupt settles.
  */
 function enqueueUserMessage(msg: InboundMessage, targetSessionId: string, chatId: string, before?: Promise<unknown>): Promise<void> {
+  const info = registry.get(targetSessionId)   // every chat message a session is handed moves its conversation clock (infra/last-message.ts)
+  if (info) { noteMessageIn(info); registry.debouncedPersist() }
   return reserveUserIngress(targetSessionId, async () => {
     const { content, meta } = await buildNotificationPayload(msg, chatId, targetSessionId)
     // Trusted senders may be pasted or held (typed-delivery.ts) to avoid the harness's mid-turn "not from your user" warning.

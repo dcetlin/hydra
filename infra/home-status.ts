@@ -2,6 +2,7 @@ import type { LiveState } from '../engines/engine-adapter.js'
 import type { BlockingKind, BlockingState } from '../engines/engine-adapter.js'
 import type { HomeTabButton } from '../gateways/gateway.js'
 import { HOME_STATUS_ACTION_PREFIX } from '../shared/constants.js'
+import { noteMessageOut } from './last-message.js'
 
 export type HomeStatusInputs = {
   connected: boolean
@@ -29,11 +30,13 @@ const BUTTONS = {
 
 export type HomeStatus = keyof typeof BUTTONS
 
-type YourTurnFields = { threadId: string; lastReplyAt?: number; lastUserMessageAt?: number }
+type YourTurnFields = { threadId: string; lastReplyAt?: number; lastUserMessageAt?: number; createdAt?: number; lastMessageAt?: number }
 
+/** The session replied in its own thread: its turn is over, and its conversation clock (infra/last-message.ts) moves. */
 export function markYourTurn(info: YourTurnFields, chatId: string, now = Date.now()): boolean {
   if (chatId !== info.threadId) return false
   info.lastReplyAt = now
+  noteMessageOut(info, now)
   return true
 }
 

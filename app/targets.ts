@@ -21,6 +21,7 @@ import { conversationRecipe, ensureSpecialist, SpecialistError } from './special
 import { currentRecoveryDeps, reviveThreadForDelivery } from './recovery.js'
 import { readTarget, spelledTo, TARGET_FORMS, type TargetValue } from '../shared/target-kind.js'
 import { STUCK_PREFIX } from '../shared/exit-codes.js'
+import { noteMessageIn } from '../infra/last-message.js'
 
 export type Recipe = { channel: string; kickoff?: string; kickoffFile?: string; model?: string; idle?: string }
 export type Target =
@@ -156,6 +157,8 @@ export async function deliverToSession(info: SessionInfo, text: string, opts: { 
   if (!outcome.ok) return outcome
   // Queued behind a session that died after it was chosen: nobody will drain that queue.
   if (outcome.status === 'queued' && occupancy(info) === 'dead') return { ok: false, exit: 6, reason: `${info.tmuxName} died during delivery` }
+  noteMessageIn(info)
+  registry.debouncedPersist()
   return { ok: true, status: outcome.status, proof: outcome.proof }
 }
 

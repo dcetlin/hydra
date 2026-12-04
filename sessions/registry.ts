@@ -78,7 +78,9 @@ export type SessionInfo = {
   idleTtlMs?: number       // see SpawnOpts
   idleDeadline?: number    // epoch ms; idle-limit nudge fires here, reap at +grace (persisted so restarts re-arm with what was left)
   forceWorktreeCleanup?: boolean  // see SpawnOpts
-  suppressAutoRecover?: boolean // skip the automatic boot recovery batch (a dead record whose worktree is gone, or one left dead as idle and listed); a manual `recover` asks again
+  suppressAutoRecover?: boolean // skip the automatic boot recovery batch (e.g. a dead record whose worktree is gone); a manual `recover` asks again
+  leftIdleAt?: number      // epoch ms: boot recovery left this dead record dead, idle over a day, and the operator got the list. Later boots and a bare `recover` skip it; `recover <name>` or `recover idle` brings it back
+  lastMessageAt?: number   // epoch ms: the last message in or out of its conversation, carried across revives (infra/last-message.ts)
   budgetDeadline?: number  // epoch ms; phase-budget nudge fires here, reap at +grace (persisted so restarts re-arm)
   spawnAnnounceId?: string // message ID of the spawn announce line — edited on death to show completion
   spawnLogPath?: string    // black-box recorder: tmux pane output captured via `pipe-pane`, read on crash
@@ -212,9 +214,7 @@ export function repointChildren(old: Pick<SessionInfo, 'sessionId' | 'tmuxName' 
 }
 
 export function ensureSessionType(info: SessionInfo): void {
-  if (!info.sessionType) {
-    info.sessionType = 'thread_owner'
-  }
+  if (!info.sessionType) info.sessionType = 'thread_owner'
 }
 
 export type ThreadMember = {
@@ -331,7 +331,7 @@ export type SpawnOpts = {
   worktreeBranchSuffix?: string // appended to `wt/<name>` to avoid branch collisions between same-named builders
   preserveWorktree?: boolean  // recovery: reuse the dead session's on-disk worktree instead of destroying+recreating it (keeps unpushed work + lets --resume find the transcript)
   reuseWorktree?: SessionWorktree  // recovery: explicit worktree to adopt in place — survives even after the dead record it came from is deleted (resume-fail fallback tiers)
-  carryOver?: { artifacts?: string[]; contextLinks?: string[]; description?: string; predecessor?: Predecessor; launchCwd?: string; disallowedTools?: string[]; parentId?: string | null; initiator?: string; policy?: LaunchPolicy; kickoffHash?: string; sessionName?: string; adoptedWorktrees?: AdoptedWorktree[] }  // recovery: deliverables/description (and a handoff successor's predecessor, a fork's launch dir and blocked tools) to re-apply — carried explicitly so fallback tiers keep them after the dead record is gone
+  carryOver?: { artifacts?: string[]; contextLinks?: string[]; description?: string; lastMessageAt?: number; predecessor?: Predecessor; launchCwd?: string; disallowedTools?: string[]; parentId?: string | null; initiator?: string; policy?: LaunchPolicy; kickoffHash?: string; sessionName?: string; adoptedWorktrees?: AdoptedWorktree[] }  // recovery: deliverables/description (and a handoff successor's predecessor, a fork's launch dir and blocked tools) to re-apply — carried explicitly so fallback tiers keep them after the dead record is gone
 }
 
 // ---------------------------------------------------------------------------

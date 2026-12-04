@@ -19,7 +19,6 @@ import { gateway, TOKEN, PLATFORM, STATE_DIR, SOCK_PATH, heartbeatPath, DEFAULT_
 import { syncMods } from './infra/mods.js'
 import { syncDaemonBridge } from './engines/bridge-sync.js'
 import { registry, threadRegistry, reattachAdapters, engineRecords } from './sessions/registry.js'
-import { isPlainWorker } from './shared/policy-record.js'
 import { engines, resolveEngine } from './sessions/engine-instances.js'
 import { startCodexRuntime } from './app/codex-runtime.js'
 import { bindDaemon } from './app/bind.js'
@@ -30,7 +29,7 @@ import { setupPermissionHandler } from './app/permission.js'
 import { socketServer, startBridgeServer } from './app/bridge-server.js'
 import { announceRestartComplete } from './app/commands/global.js'
 import { deliverWatchdogAlert } from './app/watchdog-alert.js'
-import { autoRecoverAfterBoot } from './app/recovery.js'
+import { autoRecoverAfterBoot, isBootRecoveryCandidate } from './app/recovery.js'
 import { sendRecoveryReport } from './app/recovery-report.js'
 import { tmuxHasSession } from './infra/tmux.js'
 import { backfillLastReplyIds, backfillArtifacts, startBackgroundBackfills } from './app/startup-backfills.js'
@@ -81,7 +80,8 @@ async function startGateway(startupGapMs: number | null, attempt = 0): Promise<v
     // fires ~30s later) and the standalone report would mislead with "N disconnected"
     // right before auto-recovery fixes them.
     if (startupGapMs !== null) {
-      const hasDeadWorkers = [...registry.values()].some(s => !!s.deadAt && isPlainWorker(s))
+      // The same test boot recovery picks by: a record it has set aside (left dead as idle, its worktree gone) posts no summary.
+      const hasDeadWorkers = [...registry.values()].some(isBootRecoveryCandidate)
       if (!hasDeadWorkers || (process.env.HYDRA_AUTO_RECOVER || '') !== '1') {
         sendRecoveryReport(startupGapMs)
       }
@@ -275,9 +275,12 @@ export async function boot(): Promise<void> {
   // ---------------------------------------------------------------------------
 
   let startupGapMs: number | null = null
+  // When the previous daemon last ran: read now, before a gateway retry rewrites the file. Boot recovery counts idle time to it.
+  let stoppedAt: number | undefined
   try {
     const lastHeartbeat = parseInt(readFileSync(heartbeatPath, 'utf8').trim(), 10)
     if (lastHeartbeat > 0) {
+      stoppedAt = lastHeartbeat
       const gapMs = Date.now() - lastHeartbeat
       if (gapMs > OUTAGE_THRESHOLD_MS) startupGapMs = gapMs
     }
@@ -292,7 +295,7 @@ export async function boot(): Promise<void> {
     await backfillArtifacts(tmuxHasSession)
     // Opt-in (HYDRA_AUTO_RECOVER=1): revive dead workers after a reboot. Runs after
     // the gateway is up (respawns post to their threads). No-op otherwise.
-    await autoRecoverAfterBoot(startupGapMs ?? undefined).catch(err =>
+    await autoRecoverAfterBoot({ gapMs: startupGapMs ?? undefined, stoppedAt }).catch(err =>
       process.stderr.write(`daemon: auto-recovery failed: ${err instanceof Error ? err.message : err}\n`),
     )
     // After recovery, so a specialist refill never races it: answers held for a specialist when the daemon last stopped.

@@ -12,6 +12,7 @@ import type { EngineAdapter } from '../../engines/engine-adapter.js'
 import type { ToolBase } from '../../shared/constants.js'
 import { readHandoffTemplate } from '../handoff-templates.js'
 import { projectDirName, transcriptPathFor } from '../../infra/usage.js'
+import { lastMessageAt } from '../../infra/last-message.js'
 import { channelListen, defaultListenOf } from '../../sessions/access.js'
 
 // ---------------------------------------------------------------------------
@@ -221,6 +222,7 @@ export const READ_ONLY_DISALLOWED_TOOLS = ['Edit', 'Write', 'NotebookEdit']
 export function carryOver(dead: SessionInfo): NonNullable<SpawnOpts['carryOver']> {
   return {
     artifacts: dead.artifacts, contextLinks: dead.contextLinks, description: dead.description,
+    lastMessageAt: lastMessageAt(dead),
     predecessor: dead.predecessor, launchCwd: dead.launchCwd, disallowedTools: dead.disallowedTools,
     parentId: authorityId(dead), initiator: dead.initiator,
     // The dead session's launch policy: a replacement continues it, or (resume, fork) is refused where it differs from hydra.toml now.

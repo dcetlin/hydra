@@ -43,6 +43,7 @@ import { KEYED_TOP_LEVEL, onceSlack, postOnce, reusedLine, type OneMessage } fro
 import { checkBind, declaredApp } from './bind-check.js'
 import type { SlackApi } from './catchup.js'
 import { outcomeUnknown, deadline, POST_BACKSTOP_MS } from './outcome.js'
+import { registerConnectorThreads } from '../../sessions/connector-threads.js'
 
 const log = (line: string) => { process.stderr.write(line) }
 
@@ -165,6 +166,7 @@ function alertChannel(to: string): string | undefined {
 }
 
 let watcher: ConversationTable | undefined
+registerConnectorThreads(threadId => !!watcher?.list().some(e => e.specialist === threadId))   // bound here: boot recovery revives it, so the binding is kept
 let sweepTimer: ReturnType<typeof setInterval> | undefined
 
 /** A downloaded file's path for a recipient: a copy in its own inbox when it is write-confined (it cannot read the state folder the download is in), else undefined (the download's path stands). */

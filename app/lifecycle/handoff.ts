@@ -61,7 +61,7 @@ export function handoffSpawnOpts(info: SessionInfo, artifact: string): SpawnOpts
     // The successor is the same session continuing, so it answers to the same parent.
     // A resume keeps read_only; a handoff successor starts without it (the documented contract). Other blocked tools stay.
     // Its predecessor is the session it replaces (`predecessorOf`, above), never that session's own predecessor.
-    carryOver: { ...carryOver(info), predecessor: undefined, disallowedTools: withoutReadOnly(info.disallowedTools) },
+    carryOver: { ...carryOver(info), lastMessageAt: undefined, predecessor: undefined, disallowedTools: withoutReadOnly(info.disallowedTools) },
     ...(reuseWorktree && { preserveWorktree: true, reuseWorktree }),
     // The successor starts where its predecessor launched (a specialist's workdir, a fork's source dir), while
     // that folder is still there; a kept worktree wins.
